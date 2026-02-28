@@ -1,0 +1,98 @@
+The Core Idea Reframed
+You're building a drug-response simulator. You type in "Warfarin" and the system pulls 500 fake patients, checks each one's genetics, and shows you a timeline of who does well, who has side effects, and who has a dangerous reaction — based on real pharmacogenomics (the actual science of how genes affect drug response).
+
+The Real Science You're Basing This On
+This isn't made up — this is real medicine. Examples:
+Warfarin (blood thinner) — patients with VKORC1 and CYP2C9 gene variants need completely different doses. Wrong dose = internal bleeding or stroke.
+Codeine (painkiller) — patients with CYP2D6 poor metabolizer gene get no pain relief. Ultra-rapid metabolizers can overdose on a normal dose.
+Clopidogrel (heart drug) — CYP2C19 poor metabolizers (very common in East Asians) get almost zero benefit from the drug.
+Abacavir (HIV drug) — patients with HLA-B*5701 gene have a severe, potentially fatal allergic reaction.
+Blood type also matters — Type O patients have higher bleeding risk, Type A has higher clot risk, which interacts with many cardiovascular drugs.
+This real data is what powers your simulation engine.
+
+How The Drug Input System Works
+You build a Drug Profile Library in Firestore. When you type a drug name, it looks up that drug's known genetic interactions:
+/drugs
+  /warfarin
+    - name: "Warfarin"
+    - category: "anticoagulant"
+    - geneticFactors:
+        CYP2C9: 
+          *1/*1: "normal metabolism, standard dose"
+          *2/*3: "slow metabolism, reduce dose 50%"
+          *3/*3: "very slow, reduce dose 70%, high bleed risk"
+        VKORC1:
+          AA: "very sensitive, start low"
+          GG: "resistant, needs high dose"
+    - bloodTypeFactors:
+        O: "higher baseline bleeding risk +15%"
+        A: "higher clot risk, monitor closely"
+    - sideEffectProfile: ["bleeding", "bruising", "hair loss"]
+    - timeToEffect: "3-5 days"
+You pre-load maybe 20–30 real drugs with their real pharmacogenomic profiles. Sources you can pull from: PharmGKB.org (free, open database of drug-gene interactions) and CPIC guidelines (clinical pharmacogenomics implementation consortium — literally the gold standard).
+
+How Each Patient Is Generated
+Each fake patient gets a genetically realistic profile. You don't just randomly assign genes — you use real population frequencies:
+/patients/patient_042
+  - age: 52
+  - sex: "female"
+  - bloodType: "A+"
+  - ethnicity: "European"  ← matters because gene frequencies differ by ancestry
+  - genes:
+      CYP2D6: "*1/*4"       ← intermediate metabolizer
+      CYP2C9: "*1/*1"       ← normal
+      VKORC1: "AG"          ← intermediate sensitivity
+      CYP2C19: "*2/*2"      ← poor metabolizer
+      HLA-B5701: false
+      APOE: "e3/e4"
+  - conditions: ["hypertension", "type2diabetes"]
+  - currentMeds: ["metformin"]
+  - weight: 74
+  - age: 52
+The ethnicity field matters because for example CYP2C19 poor metabolizer is present in ~2-3% of Europeans but ~15% of East Asians. Your generator uses these real frequencies when randomly assigning genes.
+
+The Reaction Timeline Engine
+When you start a trial, for each patient the system runs a weekly tick. Each tick calculates:
+1. Metabolizer Status — based on their genes, how fast does their body process this drug? This gives you a "drug exposure level" (too much = toxicity, too little = no effect)
+2. Efficacy Score — is the drug actually working for them? (0–100%)
+3. Side Effect Roll — probability of each side effect this week, weighted by their genetic risk
+4. Health Metric Change — e.g. blood pressure, INR level, tumor size — whatever the drug targets
+5. Adverse Event Check — did anything serious happen? (hospitalization, severe reaction, death)
+This gets written to Firestore every simulated week:
+/trial_results/trial_001/patient_042
+  week_1: { efficacy: 45, INR: 1.8, sideEffects: [], status: "active" }
+  week_4: { efficacy: 72, INR: 3.1, sideEffects: ["bruising"], status: "active" }
+  week_8: { efficacy: 71, INR: 4.2, sideEffects: ["bruising","bleeding"], status: "hospitalized" }
+  week_12: { efficacy: 0, status: "withdrawn" }
+
+What The Dashboard Shows You
+When you run "Warfarin trial on 500 patients" you see:
+Population overview — pie charts of how patients split by metabolizer type, blood type, gene variants
+Response curves — line graphs showing average efficacy over 12 weeks, split by genetic group (CYP2C9 *1/*1 vs *2/*3 clearly diverge)
+Side effect timeline — when do adverse events peak? Week 3? Week 8?
+Genetic risk heatmap — a table where rows = gene variants, columns = weeks, cells = danger level. You can immediately see that VKORC1 AA + blood type O is the highest risk combination
+Individual patient drill-down — click any patient, see their full genetic profile and week-by-week health story
+
+The AI Layer (Claude API)
+For each patient-drug combination, you send Claude a structured prompt:
+You are a pharmacogenomics engine. Given this patient profile and drug, 
+return a JSON object with weekly health outcomes for 12 weeks.
+
+Patient: 52yo female, Blood Type A+, CYP2C9 *1/*1, VKORC1 AG, 
+         has hypertension, taking metformin
+Drug: Warfarin 5mg daily
+Starting condition: atrial fibrillation, needs anticoagulation
+
+Return JSON: { week: number, INR: number, efficacy: 0-100, 
+               sideEffects: [], adverseEvent: boolean, notes: string }
+Claude returns realistic, medically grounded trajectories. You save these straight to Firestore.
+
+Build Order for Hackathon
+First: Drug library — hardcode 10 real drugs with their real gene interactions from PharmGKB. This is your foundation.
+Second: Patient generator — Python script that creates 200 patients with statistically accurate gene frequencies by ethnicity.
+Third: Reaction engine — the logic that takes drug profile + patient genes and outputs a 12-week trajectory. Start with rule-based logic, then layer Claude API on top for richer narratives.
+Fourth: Firebase wiring — store everything, set up Cloud Functions for the simulation ticks.
+Fifth: Dashboard — React app, show the diverging response curves by genetic group. This is your wow moment.
+
+Your Demo Script for Judges
+*"I type in Warfarin. The system runs it against 500 genetically diverse fake patients. Watch what happens to the patients with CYP2C9 *3/3 — their drug levels skyrocket by week 3 and they start bleeding. Patients with normal genes are fine. This is exactly what happens in real life, and it costs $50 million and 5 years to find this out in a real trial. We found it in 30 seconds."
